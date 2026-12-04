@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && node scripts/contract-gate.mjs && node --test scripts/contract-gate.test.mjs",
     "test": "vitest run"
   },
   "dependencies": {
