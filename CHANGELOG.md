@@ -6,6 +6,10 @@ All notable changes to both `cloudwatch-instrumentation` and `lambda-powertools`
 
 ### Added
 
+- CloudWatch/OTel: fail-safe deployed metric emitters, strict validation mode, bounded violation diagnostics, and Git-baseline metric identity/removal checks with Python and TypeScript AST loop-policy enforcement. Lambda Powertools is unchanged.
+
+### Added
+
 - **Lambda Powertools skill eval fixtures**: organic scenarios and a behavior-based rubric for blinded current-vs-candidate comparisons. Agent behavior evals are recommended for policy changes but are not required by the Agent Skills format; unit tests and CI remain required for example code.
 
 ### Changed
