@@ -16,6 +16,8 @@ jobs:
         working-directory: examples/typescript
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -24,6 +26,11 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: Compare metric contracts against PR base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/contract-gate.mjs --baseline "$BASE_SHA"
 
   lambda-powertools:
     runs-on: ubuntu-latest
@@ -60,6 +67,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -68,6 +77,11 @@ jobs:
       - run: pip install -r examples/python/requirements.txt pytest pyyaml
       - run: python -m pytest -q examples/python
       - run: python examples/python/ci_gate.py examples/typescript/src examples/python config
+      - name: Compare metric contracts against PR base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python examples/python/ci_gate.py --baseline "$BASE_SHA" examples/python
       - run: bash -n scripts/install.sh
       - run: python3 scripts/test_install.py
       - name: Parse deployment configurations
