@@ -1,6 +1,6 @@
 # Enforcement
 
-Run static checks and executable tests. Static checks prevent obvious contract bypasses; tests prove the SDK wrapper behavior.
+Run static checks and executable tests. Python loop checks and TypeScript/JavaScript metric loop checks use the language AST. The TypeScript gate runs through npm run check; the Python gate retains cross-language text checks for the other rules. Static checks prevent obvious contract bypasses; tests prove the SDK wrapper behavior.
 
 ## CI gate
 
@@ -30,6 +30,17 @@ Run:
 ```bash
 python examples/python/ci_gate.py examples/typescript/src examples/python config
 ```
+
+## Metric lifecycle checks
+
+Compare the current registry against the PR base commit, separately for each language:
+
+```bash
+python examples/python/ci_gate.py --baseline origin/main examples/python
+(cd examples/typescript && node scripts/contract-gate.mjs --baseline origin/main)
+```
+
+CW019 rejects nonliteral metric names in recognized module-level factory declarations. CW020 rejects changes to metric identity expressions; CW021 rejects removal unless the previous declaration was deprecated. CW009 honors the declared loop policy for locally resolved definitions; forbidden cannot be bypassed with a comment. Unknown loop policies still require an explicit escape. These static checks are conservative: they compare source expressions and locally referenced definitions, not evaluated cross-module values; equivalent refactors can require review and imported/dynamic definitions require manual checks. Do not claim full semantic enforcement.
 
 ## TypeScript
 
