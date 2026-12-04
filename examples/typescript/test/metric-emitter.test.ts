@@ -52,3 +52,30 @@ describe("MetricEmitter", () => {
     );
   });
 });
+
+describe("production-safe emission", () => {
+  it("drops invalid data and reports a bounded diagnostic", () => {
+    const { meter, add } = fakeMeter();
+    const emitter = new MetricEmitter(meter, false);
+    const metric = MetricDef.counter({
+      name: "app.safe", unit: "{event}", purpose: "outcome",
+      owner: "platform", description: "Completed operations.",
+    });
+    expect(() => emitter.counter(metric, -1)).not.toThrow();
+    expect(add).toHaveBeenCalledExactlyOnceWith(1, { reason: "contract" });
+    emitter.counter(metric, 2);
+    expect(add).toHaveBeenLastCalledWith(2, {});
+  });
+
+  it("contains SDK and diagnostic sink failures", () => {
+    const { meter, add } = fakeMeter();
+    add.mockImplementation(() => { throw new Error("sink failure"); });
+    const emitter = new MetricEmitter(meter, false);
+    const metric = MetricDef.counter({
+      name: "app.safe", unit: "{event}", purpose: "outcome",
+      owner: "platform", description: "Completed operations.",
+    });
+    expect(() => emitter.counter(metric)).not.toThrow();
+    expect(add).toHaveBeenCalledTimes(2);
+  });
+});
