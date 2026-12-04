@@ -1,6 +1,5 @@
 // Static TypeScript/JavaScript metric contract checks; never execute registry source.
-// The native TypeScript 7 CLI does not expose the legacy JavaScript AST API.
-import ts from "typescript-ast";
+import ts from "typescript";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, relative, join } from "node:path";
