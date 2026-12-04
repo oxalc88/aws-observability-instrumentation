@@ -113,3 +113,8 @@ security_relevant     optional exact boolean
 ```
 
 Evaluate rules in declaration order and use the first match. Hash the policy ID with the workflow `correlation_id`, falling back to the active `trace_id`, so every component makes the same deterministic decision. Retained records contain managed `sampling.policy` and `sampling.rate` fields. Errors and security-relevant records are always retained at `1.0`, even when a broad rule would otherwise drop them.
+
+
+## Runtime failure containment
+
+Direct reference emitter construction is strict by default for tests and development. The deployment bootstrap defaults to fail-safe emission; pass `strictMetrics: true` (TypeScript) or `strict_metrics=True` (Python) to fail fast in validation environments. On synchronous validation or SDK failures, deployed emitters discard the point and attempt to increment `app.instrumentation.violation` with bounded `reason=contract|sdk`. Reserve that diagnostic name, alert on non-zero values, and independently monitor export failures. Never emit raw error text, recursively instrument diagnostic emission, or silently treat incomplete SLO data as healthy. This guard does not cover initialization or asynchronous exporter failures.
