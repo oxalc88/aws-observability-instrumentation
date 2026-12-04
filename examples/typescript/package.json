@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "check": "tsc --noEmit && node scripts/contract-gate.mjs && node --test scripts/contract-gate.test.mjs",
+    "check": "node node_modules/typescript/bin/tsc --noEmit && node scripts/contract-gate.mjs && node --test scripts/contract-gate.test.mjs",
     "test": "vitest run"
   },
   "dependencies": {
@@ -25,6 +25,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^7.0.0",
-    "vitest": "^4.1.0"
+    "vitest": "^4.1.0",
+    "typescript-ast": "npm:typescript@5.9.3"
   }
 }
