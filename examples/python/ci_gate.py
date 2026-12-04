@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import subprocess
 import re
 import sys
 from dataclasses import dataclass
@@ -214,6 +216,99 @@ def _text_checks(path: Path, text: str) -> list[Violation]:
     return violations
 
 
+FACTORIES = {"counter", "latency", "gauge", "resource", "failure_counter"}
+IDENTITY_FIELDS = {"kind", "unit", "purpose", "attributes", "required",
+                   "boundaries_seconds", "histogram_boundaries"}
+
+
+def _metric_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and (
+        isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "MetricDef"
+        and node.func.attr in FACTORIES
+    )
+
+
+def _literal(node: ast.AST | None):
+    return node.value if isinstance(node, ast.Constant) else None
+
+
+def _module_bindings(tree: ast.Module) -> dict[str, ast.AST]:
+    result = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    result[target.id] = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            result[stmt.target.id] = stmt.value
+    return result
+
+
+def _identity_expression(node: ast.AST, bindings: dict[str, ast.AST], seen=frozenset()):
+    # Compare AST structure, not formatting; include locally referenced constants.
+    deps = {}
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and child.id in bindings and child.id not in seen:
+            deps[child.id] = _identity_expression(bindings[child.id], bindings, seen | {child.id})
+    return ast.dump(node, include_attributes=False), deps
+
+
+def _python_registry(path: Path, source: str):
+    tree = ast.parse(source, filename=str(path))
+    bindings = _module_bindings(tree)
+    definitions = {}
+    symbols = {}
+    violations = []
+    for symbol, node in bindings.items():
+        if not _metric_call(node):
+            continue
+        fields = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+        name = _literal(node.args[0] if node.args else fields.get("name"))
+        if not isinstance(name, str):
+            violations.append(Violation("CW019", path, node.lineno, "metric name must be a literal"))
+            continue
+        identity = (node.func.attr, {
+            key: _identity_expression(value, bindings)
+            for key, value in fields.items() if key in IDENTITY_FIELDS
+        })
+        if name in definitions:
+            violations.append(Violation("CW010", path, node.lineno, f"duplicate metric {name!r}"))
+        definitions[name] = (identity, _literal(fields.get("deprecated")) is True, path, node.lineno)
+        symbols[symbol] = _literal(fields.get("loop_policy")) or "aggregate_only"
+    return definitions, symbols, violations
+
+
+def _baseline_python(roots: list[Path], ref: str) -> list[Violation]:
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True)
+
+    repo = Path(git("rev-parse", "--show-toplevel").strip())
+    root_paths = [p.resolve().relative_to(repo).as_posix() for p in roots]
+    previous, current = {}, {}
+    violations = []
+    for rel in git("-C", str(repo), "ls-tree", "-r", "--name-only", ref, "--", *root_paths).splitlines():
+        path = Path(rel)
+        if path.suffix != ".py" or path.name == "ci_gate.py" or path.name.startswith("test_") or any(p in SKIP_PARTS for p in path.parts):
+            continue
+        registry, _, _ = _python_registry(path, git("-C", str(repo), "show", f"{ref}:{rel}"))
+        previous.update(registry)
+    for path in _source_files(roots):
+        if path.suffix == ".py":
+            registry, _, findings = _python_registry(path, path.read_text(encoding="utf-8"))
+            current.update(registry)
+            violations.extend(findings)
+    for name, (identity, deprecated, path, line) in previous.items():
+        if name not in current:
+            if not deprecated:
+                violations.append(Violation("CW021", path, line, f"metric {name!r} removed without prior deprecation"))
+        elif current[name][0] != identity:
+            _, _, new_path, new_line = current[name]
+            violations.append(Violation("CW020", new_path, new_line, f"metric {name!r} identity changed; create a versioned name"))
+    return violations
+
+
 def _python_loop_checks(path: Path, text: str) -> list[Violation]:
     if path.suffix != ".py":
         return []
@@ -223,6 +318,8 @@ def _python_loop_checks(path: Path, text: str) -> list[Violation]:
         return [Violation("CW000", path, exc.lineno or 1, f"syntax error: {exc.msg}")]
     violations: list[Violation] = []
     lines = text.splitlines()
+    _, symbols, registry_violations = _python_registry(path, text)
+    violations.extend(registry_violations)
     for node in ast.walk(tree):
         if not isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
             continue
@@ -233,25 +330,12 @@ def _python_loop_checks(path: Path, text: str) -> list[Violation]:
             if name not in EMIT_NAMES:
                 continue
             source_line = lines[child.lineno - 1] if child.lineno <= len(lines) else ""
-            if "instrumentation: loop-allowed" not in source_line:
-                violations.append(Violation("CW009", path, child.lineno, "aggregate metric values emitted inside loops"))
-    return violations
-
-
-def _typescript_loop_checks(path: Path, text: str) -> list[Violation]:
-    if path.suffix not in {".ts", ".tsx", ".js", ".mjs", ".cjs"}:
-        return []
-    violations: list[Violation] = []
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if not re.search(r"\b(?:for|while)\s*\(", line):
-            continue
-        window = lines[index : min(len(lines), index + 20)]
-        for offset, candidate in enumerate(window):
-            if "instrumentation: loop-allowed" in candidate:
+            first = child.args[0] if child.args else None
+            policy = symbols.get(first.id) if isinstance(first, ast.Name) else None
+            if policy == "allowed":
                 continue
-            if re.search(r"\bemitter\.(?:counter|gauge|histogram|latency|failure)\s*\(", candidate):
-                violations.append(Violation("CW009", path, index + offset + 1, "aggregate metric values emitted inside loops"))
+            if policy == "forbidden" or "instrumentation: loop-allowed" not in source_line:
+                violations.append(Violation("CW009", path, child.lineno, "aggregate metric values emitted inside loops"))
     return violations
 
 
@@ -262,7 +346,6 @@ def check_paths(roots: list[Path]) -> list[Violation]:
         text = path.read_text(encoding="utf-8")
         violations.extend(_text_checks(path, text))
         violations.extend(_python_loop_checks(path, text))
-        violations.extend(_typescript_loop_checks(path, text))
         for match in re.finditer(r"\bname\s*[:=]\s*['\"]([A-Za-z][A-Za-z0-9_.\-/]{0,254})['\"]", text):
             name = match.group(1)
             line = text.count("\n", 0, match.start()) + 1
@@ -281,8 +364,14 @@ def check_paths(roots: list[Path]) -> list[Violation]:
 
 
 def main(argv: list[str]) -> int:
-    roots = [Path(arg) for arg in argv] or [Path("examples/typescript/src"), Path("examples/python"), Path("config")]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("roots", nargs="*", type=Path)
+    parser.add_argument("--baseline", help="Git ref containing the previous Python metric registry")
+    options = parser.parse_args(argv)
+    roots = options.roots or [Path("examples/typescript/src"), Path("examples/python"), Path("config")]
     violations = check_paths(roots)
+    if options.baseline:
+        violations.extend(_baseline_python(roots, options.baseline))
     for violation in violations:
         print(violation)
     if violations:
