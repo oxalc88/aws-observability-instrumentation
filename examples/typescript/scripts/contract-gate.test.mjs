@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { analyze, compare } from "./contract-gate.mjs";
 
 const definition = (policy = "aggregate_only", unit = "1", deprecated = false) =>
