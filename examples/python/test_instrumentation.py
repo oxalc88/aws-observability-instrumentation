@@ -318,3 +318,32 @@ def test_structured_logger_neutralizes_injection_and_contains_sink_failure() -> 
         ),
     )
     assert not failing_logger.emit(event, {"reason": "invalid"})
+
+
+def test_production_metric_failures_are_contained() -> None:
+    from unittest.mock import Mock
+
+    meter = Mock()
+    sink = meter.create_counter.return_value
+    emitter = MetricEmitter(meter, strict=False)
+    metric = MetricDef.counter(
+        "app.safe", purpose="outcome", owner="platform", means="Completed operations."
+    )
+    emitter.emit_counter(metric, value=-1)
+    sink.add.assert_called_once_with(1, attributes={"reason": "contract"})
+    emitter.emit_counter(metric, value=2)
+    sink.add.assert_called_with(2, attributes={})
+
+
+def test_production_metric_sdk_and_diagnostic_failure_are_contained() -> None:
+    from unittest.mock import Mock
+
+    meter = Mock()
+    sink = meter.create_counter.return_value
+    sink.add.side_effect = RuntimeError("sink failure")
+    emitter = MetricEmitter(meter, strict=False)
+    metric = MetricDef.counter(
+        "app.safe", purpose="outcome", owner="platform", means="Completed operations."
+    )
+    emitter.emit_counter(metric)
+    assert sink.add.call_count == 2

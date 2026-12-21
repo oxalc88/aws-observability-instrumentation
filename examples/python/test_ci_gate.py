@@ -113,3 +113,33 @@ logger.emit(COMPLETED, {
 return { ok: true, event };
 """
     assert "CW018" not in codes_for(tmp_path, "lambda-handler.ts", source)
+
+
+def test_loop_policy_uses_metric_definition(tmp_path: Path) -> None:
+    source = """\
+M = MetricDef.latency("app.latency", loop_policy="allowed")
+for item in items:
+    emitter.emit_latency(M, duration_seconds=1)
+"""
+    assert "CW009" not in codes_for(tmp_path, "handler.py", source)
+    forbidden = source.replace('"allowed"', '"forbidden"').replace(
+        "duration_seconds=1)", "duration_seconds=1)  # instrumentation: loop-allowed"
+    )
+    assert "CW009" in codes_for(tmp_path, "handler.py", forbidden)
+
+
+def test_baseline_rejects_identity_change_and_removal(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    from .ci_gate import _baseline_python
+
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+    source = tmp_path / "registry.py"
+    source.write_text('M = MetricDef.counter("app.request", unit="1")\n')
+    subprocess.run(["git", "add", "."], check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "baseline"], check=True)
+    source.write_text('M = MetricDef.counter("app.request", unit="s")\n')
+    assert {v.code for v in _baseline_python([source], "HEAD")} == {"CW020"}
+    source.write_text("")
+    assert {v.code for v in _baseline_python([source], "HEAD")} == {"CW021"}

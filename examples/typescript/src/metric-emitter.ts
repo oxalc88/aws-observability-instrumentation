@@ -9,6 +9,8 @@ import type {
 import type { FailureClass } from "./failure-taxonomy.js";
 import type { AttributeConstraint, MetricDef } from "./metric-def.js";
 
+export class InstrumentationContractError extends Error {}
+
 const bucketNames = new Set<string>();
 
 export function registerBucket(name: string): void {
@@ -22,23 +24,23 @@ function validateAttributes(
   const declared = metric.attributeConstraints;
   for (const key of Object.keys(attributes)) {
     if (!(key in declared))
-      throw new Error(`${metric.name}: undeclared attribute ${key}`);
+      throw new InstrumentationContractError(`${metric.name}: undeclared attribute ${key}`);
   }
   for (const key of metric.requiredAttributes) {
     if (!(key in attributes))
-      throw new Error(`${metric.name}: missing attribute ${key}`);
+      throw new InstrumentationContractError(`${metric.name}: missing attribute ${key}`);
   }
   for (const [key, value] of Object.entries(attributes)) {
     const constraint = declared[key] as AttributeConstraint;
     if (constraint instanceof Set && !constraint.has(String(value))) {
-      throw new Error(
+      throw new InstrumentationContractError(
         `${metric.name}: ${key}=${String(value)} is outside its closed set`,
       );
     }
     if (typeof constraint === "string") {
       const name = constraint.slice("bucket:".length);
       if (!bucketNames.has(name))
-        throw new Error(`${metric.name}: unknown bucket ${name}`);
+        throw new InstrumentationContractError(`${metric.name}: unknown bucket ${name}`);
     }
   }
   return attributes;
@@ -47,13 +49,35 @@ function validateAttributes(
 export class MetricEmitter {
   private readonly instruments = new Map<string, Counter | Gauge | Histogram>();
 
-  constructor(private readonly meter: Meter) {}
+  private diagnostic?: Counter;
+
+  constructor(private readonly meter: Meter, private readonly strict = true) {}
+
+  private guard(operation: () => void): void {
+    try {
+      operation();
+    } catch (error) {
+      if (this.strict) throw error;
+      // Fixed labels only; never report raw errors or recurse through the emitter.
+      try {
+        this.diagnostic ??= this.meter.createCounter("app.instrumentation.violation", {
+          unit: "{event}",
+          description: "Metric emissions discarded due to instrumentation errors.",
+        });
+        this.diagnostic.add(1, {
+          reason: error instanceof InstrumentationContractError ? "contract" : "sdk",
+        });
+      } catch {
+        // A broken diagnostic sink must not change business outcomes.
+      }
+    }
+  }
 
   private instrument(metric: MetricDef): Counter | Gauge | Histogram {
     const existing = this.instruments.get(metric.name);
     if (existing) return existing;
     if (metric.deprecated)
-      throw new Error(`${metric.name} was replaced by ${metric.replacedBy}`);
+      throw new InstrumentationContractError(`${metric.name} was replaced by ${metric.replacedBy}`);
     const instrument =
       metric.kind === "counter"
         ? this.meter.createCounter(metric.name, metric)
@@ -65,22 +89,26 @@ export class MetricEmitter {
   }
 
   counter(metric: MetricDef, value = 1, attributes: Attributes = {}): void {
-    if (metric.kind !== "counter")
-      throw new Error("counter requires a counter MetricDef");
-    if (value < 0) throw new Error("Monotonic counters cannot decrease");
-    (this.instrument(metric) as Counter).add(
-      value,
-      validateAttributes(metric, attributes),
-    );
+    this.guard(() => {
+      if (metric.kind !== "counter")
+        throw new InstrumentationContractError("counter requires a counter MetricDef");
+      if (value < 0) throw new InstrumentationContractError("Monotonic counters cannot decrease");
+      (this.instrument(metric) as Counter).add(
+        value,
+        validateAttributes(metric, attributes),
+      );
+    });
   }
 
   gauge(metric: MetricDef, value: number, attributes: Attributes = {}): void {
-    if (metric.kind !== "gauge")
-      throw new Error("gauge requires a gauge MetricDef");
-    (this.instrument(metric) as Gauge).record(
-      value,
-      validateAttributes(metric, attributes),
-    );
+    this.guard(() => {
+      if (metric.kind !== "gauge")
+        throw new InstrumentationContractError("gauge requires a gauge MetricDef");
+      (this.instrument(metric) as Gauge).record(
+        value,
+        validateAttributes(metric, attributes),
+      );
+    });
   }
 
   histogram(
@@ -88,12 +116,14 @@ export class MetricEmitter {
     value: number,
     attributes: Attributes = {},
   ): void {
-    if (metric.kind !== "histogram")
-      throw new Error("histogram requires a histogram MetricDef");
-    (this.instrument(metric) as Histogram).record(
-      value,
-      validateAttributes(metric, attributes),
-    );
+    this.guard(() => {
+      if (metric.kind !== "histogram")
+        throw new InstrumentationContractError("histogram requires a histogram MetricDef");
+      (this.instrument(metric) as Histogram).record(
+        value,
+        validateAttributes(metric, attributes),
+      );
+    });
   }
 
   latency(
@@ -101,11 +131,13 @@ export class MetricEmitter {
     durationSeconds: number,
     attributes: Attributes = {},
   ): void {
-    if (metric.kind !== "histogram" || metric.unit !== "s") {
-      throw new Error("latency requires a seconds-based histogram");
-    }
-    if (durationSeconds < 0) throw new Error("Duration cannot be negative");
-    this.histogram(metric, durationSeconds, attributes);
+    this.guard(() => {
+      if (metric.kind !== "histogram" || metric.unit !== "s") {
+        throw new InstrumentationContractError("latency requires a seconds-based histogram");
+      }
+      if (durationSeconds < 0) throw new InstrumentationContractError("Duration cannot be negative");
+      this.histogram(metric, durationSeconds, attributes);
+    });
   }
 
   failure(
@@ -113,6 +145,8 @@ export class MetricEmitter {
     failureClass: FailureClass,
     attributes: Attributes = {},
   ): void {
-    this.counter(metric, 1, { ...attributes, "failure.class": failureClass });
+    this.guard(() => {
+      this.counter(metric, 1, { ...attributes, "failure.class": failureClass });
+    });
   }
 }

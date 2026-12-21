@@ -33,6 +33,7 @@ export interface TelemetryOptions {
   metricExportIntervalMillis?: number;
   traceSampleRatio?: number;
   autoInstrument?: boolean;
+  strictMetrics?: boolean;
   awsLambdaActiveTracing?: boolean;
   sqsPropagationMode?: "aws-trace-header" | "global-message-attributes";
 }
@@ -120,6 +121,7 @@ export function startTelemetry(options: TelemetryOptions) {
     sdk,
     emitter: new MetricEmitter(
       metrics.getMeter(options.serviceName, options.serviceVersion),
+      options.strictMetrics ?? false,
     ),
     tracer: trace.getTracer(options.serviceName, options.serviceVersion),
     async forceFlush(timeoutMillis = 1_000): Promise<boolean> {

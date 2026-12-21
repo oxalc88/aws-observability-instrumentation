@@ -7,6 +7,7 @@ CloudWatch endpoints and authentication; this module remains backend-neutral.
 from __future__ import annotations
 
 import contextlib
+from functools import wraps
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -71,6 +72,7 @@ def init_telemetry(
     trace_sample_ratio: float = 0.05,
     registry: list[MetricDef] | None = None,
     set_global: bool = True,
+    strict_metrics: bool = False,
 ) -> TelemetryRuntime:
     """Build OTel providers that export OTLP/HTTP to an agent or collector."""
 
@@ -133,7 +135,7 @@ def init_telemetry(
     return TelemetryRuntime(
         meter_provider=meter_provider,
         tracer_provider=tracer_provider,
-        emitter=MetricEmitter(meter),
+        emitter=MetricEmitter(meter, strict=strict_metrics),
     )
 
 
@@ -172,12 +174,42 @@ def _validate_attributes(
     return values
 
 
+def _guard_emission(method):
+    """Keep metric failures outside business control flow in deployed runtimes."""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except Exception as exc:
+            if self._strict:
+                raise
+            self._report_violation(
+                "contract" if isinstance(exc, InstrumentationContractError) else "sdk"
+            )
+    return guarded
+
+
 class MetricEmitter:
     """Create each OTel instrument once and validate every data point."""
 
-    def __init__(self, meter: metrics.Meter) -> None:
+    def __init__(self, meter: metrics.Meter, *, strict: bool = True) -> None:
         self._meter = meter
+        self._strict = strict
+        self._diagnostic = None
         self._instruments: dict[str, Any] = {}
+
+    def _report_violation(self, reason: str) -> None:
+        # Fixed labels only; never report raw errors or recurse through the emitter.
+        try:
+            if self._diagnostic is None:
+                self._diagnostic = self._meter.create_counter(
+                    "app.instrumentation.violation",
+                    unit="{event}",
+                    description="Metric emissions discarded due to instrumentation errors.",
+                )
+            self._diagnostic.add(1, attributes={"reason": reason})
+        except Exception:
+            pass
 
     def _instrument(self, metric: MetricDef) -> Any:
         existing = self._instruments.get(metric.name)
@@ -204,6 +236,7 @@ class MetricEmitter:
         self._instruments[metric.name] = instrument
         return instrument
 
+    @_guard_emission
     def emit_counter(
         self,
         metric: MetricDef,
@@ -219,6 +252,7 @@ class MetricEmitter:
             value, attributes=_validate_attributes(metric, attributes)
         )
 
+    @_guard_emission
     def emit_gauge(
         self,
         metric: MetricDef,
@@ -232,6 +266,7 @@ class MetricEmitter:
             value, attributes=_validate_attributes(metric, attributes)
         )
 
+    @_guard_emission
     def emit_histogram(
         self,
         metric: MetricDef,
@@ -245,6 +280,7 @@ class MetricEmitter:
             value, attributes=_validate_attributes(metric, attributes)
         )
 
+    @_guard_emission
     def emit_latency(
         self,
         metric: MetricDef,
@@ -262,6 +298,7 @@ class MetricEmitter:
             metric, value=duration_seconds, attributes=attributes
         )
 
+    @_guard_emission
     def emit_failure(
         self,
         metric: MetricDef,
